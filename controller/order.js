@@ -226,8 +226,7 @@ router.put(
         existingOrder.status !== "Delivered"
       ) {
         const totalCents = Math.round(updatedOrder.totalPrice * 100);
-        const serviceChargeCents = Math.round(totalCents * 0.1);
-        await updateSellerInfo((totalCents - serviceChargeCents) / 100);
+        await updateSellerInfo(totalCents / 100);
       }
 
       if (userToNotify?.pushSubscription) {
