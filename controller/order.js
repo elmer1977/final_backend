@@ -8,7 +8,7 @@ const Shop = require("../model/shop");
 const User = require("../model/user");
 const Product = require("../model/product");
 const Event = require("../model/event");
-const { sendPushNotification } = require("../utils/pushNotify");
+const { sendAccountNotification } = require("../utils/pushNotify");
 const { getOrderPricing } = require("../utils/orderPricing");
 
 // create new order
@@ -70,9 +70,9 @@ router.post(
           });
           orders.push(order);
 
-          const shop = await Shop.findById(shopId);
-          if (shop?.pushSubscription) {
-            await sendPushNotification(shop.pushSubscription, {
+          const shop = await Shop.findById(shopId).select("+pushTokens");
+          if (shop) {
+            await sendAccountNotification(shop, {
               title: "New order received",
               body: `You have a new order from ${user?.name || "a customer"}`,
               url: `/order/${order._id}`,
@@ -219,7 +219,9 @@ router.put(
         );
       }
 
-      const userToNotify = await User.findById(updatedOrder.user._id);
+      const userToNotify = await User.findById(updatedOrder.user._id).select(
+        "+pushTokens"
+      );
 
       if (
         req.body.status === "Delivered" &&
@@ -229,8 +231,8 @@ router.put(
         await updateSellerInfo(totalCents / 100);
       }
 
-      if (userToNotify?.pushSubscription) {
-        await sendPushNotification(userToNotify.pushSubscription, {
+      if (userToNotify) {
+        await sendAccountNotification(userToNotify, {
           title: "Order status updated",
           body: `Your order ${updatedOrder._id} is now ${updatedOrder.status}`,
           url: `/user/order/${updatedOrder._id}`,
@@ -346,12 +348,14 @@ router.put(
       try {
         const shops = await Shop.find({
           _id: { $in: cancelledOrder.cart.map((item) => item.shopId) },
-        });
+        }).select("+pushTokens");
         await Promise.all(
           shops
-            .filter((shop) => shop.pushSubscription)
+            .filter(
+              (shop) => shop.pushSubscription || shop.pushTokens?.length
+            )
             .map((shop) =>
-              sendPushNotification(shop.pushSubscription, {
+              sendAccountNotification(shop, {
                 title: "Order cancelled",
                 body: `A customer cancelled order ${cancelledOrder._id}`,
                 url: `/order/${cancelledOrder._id}`,
@@ -390,9 +394,11 @@ router.put(
 
       await order.save({ validateBeforeSave: false });
 
-      const userToNotify = await User.findById(order.user._id);
-      if (userToNotify?.pushSubscription) {
-        await sendPushNotification(userToNotify.pushSubscription, {
+      const userToNotify = await User.findById(order.user._id).select(
+        "+pushTokens"
+      );
+      if (userToNotify) {
+        await sendAccountNotification(userToNotify, {
           title: "Refund requested",
           body: `Refund requested for order ${order._id}`,
           url: `/user/order/${order._id}`,
@@ -427,9 +433,11 @@ router.put(
 
       await order.save();
 
-      const userToNotify = await User.findById(order.user._id);
-      if (userToNotify?.pushSubscription) {
-        await sendPushNotification(userToNotify.pushSubscription, {
+      const userToNotify = await User.findById(order.user._id).select(
+        "+pushTokens"
+      );
+      if (userToNotify) {
+        await sendAccountNotification(userToNotify, {
           title: "Refund successful",
           body: `Refund completed for order ${order._id}`,
           url: `/user/order/${order._id}`,

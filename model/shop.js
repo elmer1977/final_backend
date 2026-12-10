@@ -79,6 +79,11 @@ const shopSchema = new mongoose.Schema({
   pushSubscription: {
     type: Object,
   },
+  pushTokens: {
+    type: [String],
+    default: [],
+    select: false,
+  },
 });
 
 // Hash password

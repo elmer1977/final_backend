@@ -403,6 +403,38 @@ router.post(
   })
 );
 
+router.post(
+  "/mobile-push-token",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    const token = req.body?.token;
+    if (typeof token !== "string" || !token.trim() || token.length > 4096) {
+      return next(new ErrorHandler("A valid FCM token is required", 400));
+    }
+
+    await User.findByIdAndUpdate(req.user._id, {
+      $addToSet: { pushTokens: token.trim() },
+    });
+    res.status(200).json({ success: true });
+  })
+);
+
+router.delete(
+  "/mobile-push-token",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    const token = req.body?.token;
+    if (typeof token !== "string" || !token.trim() || token.length > 4096) {
+      return next(new ErrorHandler("A valid FCM token is required", 400));
+    }
+
+    await User.findByIdAndUpdate(req.user._id, {
+      $pull: { pushTokens: token.trim() },
+    });
+    res.status(200).json({ success: true });
+  })
+);
+
 router.get("/vapid-public-key", (req, res) => {
   res.status(200).json({ publicKey: process.env.VAPID_PUBLIC_KEY });
 });
