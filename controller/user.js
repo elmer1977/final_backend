@@ -709,6 +709,18 @@ router.put(
         .select("_id");
       const isProtectedAdmin = oldestAdmin?._id.equals(user._id);
 
+      if (
+        isProtectedAdmin &&
+        String(req.user._id) !== String(user._id)
+      ) {
+        return next(
+          new ErrorHandler(
+            "Only the Super Admin can edit the Super Admin account",
+            403
+          )
+        );
+      }
+
       if (role !== undefined && !["Admin", "user"].includes(role)) {
         return next(new ErrorHandler("Invalid user role", 400));
       }
