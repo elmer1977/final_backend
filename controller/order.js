@@ -195,11 +195,17 @@ router.post(
 // get all orders of user
 router.get(
   "/get-all-orders/:userId",
+  isAuthenticated,
   catchAsyncErrors(async (req, res, next) => {
     try {
-      const orders = await Order.find({ "user._id": req.params.userId }).sort({
-        createdAt: -1,
-      });
+      if (String(req.user._id) !== String(req.params.userId)) {
+        return next(new ErrorHandler("You can only view your own orders", 403));
+      }
+
+      const customerIds = [req.user._id, String(req.user._id)];
+      const orders = await Order.find({
+        "user._id": { $in: customerIds },
+      }).sort({ createdAt: -1 });
 
       res.status(200).json({
         success: true,
