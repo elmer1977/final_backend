@@ -396,7 +396,7 @@ This link will expire in 15 minutes. If you did not expect this email, please co
 router.put(
   "/admin/set-account-password",
   isAuthenticated,
-  isSuperAdmin,
+  isAdmin("Admin"),
   catchAsyncErrors(async (req, res, next) => {
     try {
       const { entityType, entityId, password } = req.body;
@@ -418,6 +418,34 @@ router.put(
       const account = await AccountModel.findById(entityId);
       if (!account) {
         return next(new ErrorHandler("Account not found", 404));
+      }
+
+      const oldestAdmin = await User.findOne({ role: "Admin" })
+        .sort({ createdAt: 1, _id: 1 })
+        .select("_id");
+      const isSuperAdmin =
+        oldestAdmin?._id &&
+        String(oldestAdmin._id) === String(req.user._id);
+      const isProtectedSuperAdmin =
+        entityType === "user" &&
+        account.role === "Admin" &&
+        oldestAdmin?._id &&
+        String(oldestAdmin._id) === String(account._id);
+
+      if (!isSuperAdmin && isProtectedSuperAdmin) {
+        return next(
+          new ErrorHandler("Only the Super Admin can change this password", 403)
+        );
+      }
+
+      if (
+        !isSuperAdmin &&
+        entityType === "user" &&
+        String(account._id) === String(req.user._id)
+      ) {
+        return next(
+          new ErrorHandler("You can only change another account's password", 403)
+        );
       }
 
       account.password = password;
