@@ -174,44 +174,40 @@ router.post(
   catchAsyncErrors(async (req, res, next) => {
     try {
       const { email, password } = req.body;
-      if (!email || !password) {
+      if (!email) {
         return next(
-          new ErrorHandler("Please provide your email and password", 400)
+          new ErrorHandler("Please provide your email", 400)
         );
       }
 
       const seller = await Shop.findOne({ email }).select("+password");
-      if (!seller || seller.isActivated !== false) {
-        return next(
-          new ErrorHandler(
-            "Unable to resend activation email for this seller account",
-            400
-          )
-        );
+      if (seller && seller.isActivated === false) {
+        if (password) {
+          const passwordMatches = await seller.comparePassword(password);
+          if (!passwordMatches) {
+            return next(
+              new ErrorHandler("Please provide the correct information", 400)
+            );
+          }
+        }
+
+        const activationToken = createActivationToken({
+          id: seller._id,
+          purpose: "seller-activation",
+        });
+        const activationUrl = `${frontendUrl}/#/seller/activation/${activationToken}`;
+
+        await sendMail({
+          email: seller.email,
+          subject: "Activate your Shop",
+          message: `Hello ${seller.name}, please click on the link to activate your shop: ${activationUrl}`,
+        });
       }
-
-      const passwordMatches = await seller.comparePassword(password);
-      if (!passwordMatches) {
-        return next(
-          new ErrorHandler("Please provide the correct information", 400)
-        );
-      }
-
-      const activationToken = createActivationToken({
-        id: seller._id,
-        purpose: "seller-activation",
-      });
-      const activationUrl = `${frontendUrl}/#/seller/activation/${activationToken}`;
-
-      await sendMail({
-        email: seller.email,
-        subject: "Activate your Shop",
-        message: `Hello ${seller.name}, please click on the link to activate your shop: ${activationUrl}`,
-      });
 
       res.status(200).json({
         success: true,
-        message: `Activation email sent to ${seller.email}`,
+        message:
+          "If an inactive seller account matches that email, an activation link will be sent.",
       });
     } catch (error) {
       return next(new ErrorHandler(error.message, 500));
@@ -230,10 +226,18 @@ router.post(
         return next(new ErrorHandler("Please enter your email", 400));
       }
 
-     const seller = await Shop.findOne({email:req.body.email});
+      const seller = await Shop.findOne({ email });
 
       if (!seller) {
         return next(new ErrorHandler("Seller doesn't exist", 400));
+      }
+
+      if (seller.isActivated === false) {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_NOT_ACTIVATED",
+          message: "Activate your seller account before resetting your password.",
+        });
       }
 
       const resetToken = generateResetToken(seller);
@@ -305,6 +309,14 @@ router.put(
         return next(
           new ErrorHandler("Reset token is invalid or has expired", 400)
         );
+      }
+
+      if (seller.isActivated === false) {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_NOT_ACTIVATED",
+          message: "Activate your seller account before resetting your password.",
+        });
       }
 
       seller.password = password;

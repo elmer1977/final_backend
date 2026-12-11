@@ -4,6 +4,11 @@ const crypto = require("crypto");
 const mongoose = require("mongoose");
 const User = require("../model/user");
 const Shop = require("../model/shop");
+const Product = require("../model/product");
+const Event = require("../model/event");
+const CoupounCode = require("../model/coupounCode");
+const Order = require("../model/order");
+const Withdraw = require("../model/withdraw");
 const { upload } = require("../multer");
 const ErrorHandler = require("../utils/ErrorHandler");
 const fs = require("fs");
@@ -175,37 +180,38 @@ router.post(
   catchAsyncErrors(async (req, res, next) => {
     try {
       const { email, password } = req.body;
-      if (!email || !password) {
-        return next(new ErrorHandler("Please provide your email and password", 400));
+      if (!email) {
+        return next(new ErrorHandler("Please provide your email", 400));
       }
 
       const user = await User.findOne({ email }).select("+password");
-      if (!user || user.isActivated !== false) {
-        return next(
-          new ErrorHandler("Unable to resend activation email for this account", 400)
-        );
+      if (user && user.isActivated === false) {
+        if (password) {
+          const passwordMatches = await user.comparePassword(password);
+          if (!passwordMatches) {
+            return next(
+              new ErrorHandler("Please provide the correct information", 400)
+            );
+          }
+        }
+
+        const activationToken = createActivationToken({
+          id: user._id,
+          purpose: "user-activation",
+        });
+        const activationUrl = `${frontendUrl}/#/activation/${activationToken}`;
+
+        await sendMail({
+          email: user.email,
+          subject: "Activate your account",
+          message: `Hello ${user.name}, please click on the link to activate your account: ${activationUrl}`,
+        });
       }
-
-      const passwordMatches = await user.comparePassword(password);
-      if (!passwordMatches) {
-        return next(new ErrorHandler("Please provide the correct information", 400));
-      }
-
-      const activationToken = createActivationToken({
-        id: user._id,
-        purpose: "user-activation",
-      });
-      const activationUrl = `${frontendUrl}/#/activation/${activationToken}`;
-
-      await sendMail({
-        email: user.email,
-        subject: "Activate your account",
-        message: `Hello ${user.name}, please click on the link to activate your account: ${activationUrl}`,
-      });
 
       res.status(200).json({
         success: true,
-        message: `Activation email sent to ${user.email}`,
+        message:
+          "If an inactive account matches that email, an activation link will be sent.",
       });
     } catch (error) {
       return next(new ErrorHandler(error.message, 500));
@@ -228,6 +234,14 @@ router.post(
 
       if (!user) {
         return next(new ErrorHandler("User doesn't exist", 400));
+      }
+
+      if (user.isActivated === false) {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_NOT_ACTIVATED",
+          message: "Activate your account before resetting your password.",
+        });
       }
 
       const resetToken = generateResetToken(user);
@@ -299,6 +313,14 @@ router.put(
         return next(
           new ErrorHandler("Reset token is invalid or has expired", 400)
         );
+      }
+
+      if (user.isActivated === false) {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_NOT_ACTIVATED",
+          message: "Activate your account before resetting your password.",
+        });
       }
 
       user.password = password;
@@ -753,12 +775,12 @@ router.put(
         );
       }
 
-      if (role !== undefined && !["Admin", "user"].includes(role)) {
-        return next(new ErrorHandler("Invalid user role", 400));
-      }
-      if (isProtectedAdmin && role !== undefined && role !== "Admin") {
+      if (role !== undefined) {
         return next(
-          new ErrorHandler("The oldest admin's role cannot be changed", 400)
+          new ErrorHandler(
+            "Account roles can only be changed through account conversion",
+            400
+          )
         );
       }
 
@@ -772,9 +794,6 @@ router.put(
       user.name = name || user.name;
       user.email = email || user.email;
       user.phoneNumber = phoneNumber || user.phoneNumber;
-      if (role !== undefined) {
-        user.role = role;
-      }
 
       await user.save();
 
@@ -784,6 +803,155 @@ router.put(
       });
     } catch (error) {
       return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
+router.put(
+  "/admin/convert-account/:id",
+  isAuthenticated,
+  isAdmin("Admin"),
+  catchAsyncErrors(async (req, res, next) => {
+    const { sourceType, targetType, name, email, phoneNumber, address, zipCode, description } =
+      req.body;
+
+    if (
+      !["user", "seller"].includes(sourceType) ||
+      !["customer", "seller"].includes(targetType) ||
+      (sourceType === "user" && targetType === "customer") ||
+      (sourceType === "seller" && targetType === "seller")
+    ) {
+      return next(new ErrorHandler("Invalid account conversion", 400));
+    }
+
+    if (!name?.trim() || !email?.trim()) {
+      return next(new ErrorHandler("Name and email are required", 400));
+    }
+
+    if (
+      targetType === "seller" &&
+      (!address?.trim() ||
+        !Number.isFinite(Number(phoneNumber)) ||
+        !String(phoneNumber || "").trim() ||
+        !Number.isFinite(Number(zipCode)) ||
+        !String(zipCode || "").trim())
+    ) {
+      return next(
+        new ErrorHandler(
+          "A seller account requires an address, phone number, and ZIP code",
+          400
+        )
+      );
+    }
+
+    const session = await mongoose.startSession();
+    try {
+      let convertedAccount;
+      await session.withTransaction(async () => {
+        const account =
+          sourceType === "user"
+            ? await User.findById(req.params.id)
+                .select("+password +pushTokens")
+                .session(session)
+            : await Shop.findById(req.params.id)
+                .select("+password +pushTokens")
+                .session(session);
+
+        if (!account) {
+          throw new ErrorHandler("Account not found", 404);
+        }
+
+        if (sourceType === "user" && account.role === "Admin") {
+          throw new ErrorHandler("Admin accounts cannot be converted", 400);
+        }
+
+        const duplicate =
+          targetType === "seller"
+            ? await Shop.findOne({ email: email.trim() }).session(session)
+            : await User.findOne({ email: email.trim() }).session(session);
+        if (duplicate) {
+          throw new ErrorHandler("Email already in use", 400);
+        }
+
+        const accountData = account.toObject();
+        accountData.name = name.trim();
+        accountData.email = email.trim();
+        accountData.phoneNumber = Number(phoneNumber) || account.phoneNumber;
+        delete accountData.__v;
+
+        if (targetType === "seller") {
+          accountData.role = "Seller";
+          delete accountData.addresses;
+          accountData.address = address.trim();
+          accountData.zipCode = Number(zipCode);
+          accountData.description = description || "";
+          accountData.availableBalance = 0;
+          accountData.transections = [];
+          accountData.withdrawMethod = undefined;
+
+          await Shop.collection.insertOne(accountData, { session });
+          await User.deleteOne({ _id: account._id }, { session });
+        } else {
+          const sellerIdValues = [String(account._id), account._id];
+          const [hasProducts, hasEvents, hasCoupons, hasOrders, hasWithdrawals] =
+            await Promise.all([
+              Product.exists({ shopId: String(account._id) }).session(session),
+              Event.exists({ shopId: String(account._id) }).session(session),
+              CoupounCode.exists({ shopId: String(account._id) }).session(session),
+              Order.exists({ "cart.shopId": { $in: sellerIdValues } }).session(session),
+              Withdraw.exists({
+                "seller._id": { $in: sellerIdValues },
+              }).session(session),
+            ]);
+
+          if (
+            hasProducts ||
+            hasEvents ||
+            hasCoupons ||
+            hasOrders ||
+            hasWithdrawals ||
+            account.availableBalance > 0 ||
+            account.withdrawMethod ||
+            account.transections?.length
+          ) {
+            throw new ErrorHandler(
+              "This seller has business or financial records and cannot be converted",
+              400
+            );
+          }
+
+          accountData.role = "user";
+          accountData.addresses = [];
+          delete accountData.address;
+          delete accountData.zipCode;
+          delete accountData.description;
+          delete accountData.availableBalance;
+          delete accountData.transections;
+          delete accountData.withdrawMethod;
+
+          await User.collection.insertOne(accountData, { session });
+          await Shop.deleteOne({ _id: account._id }, { session });
+        }
+
+        convertedAccount = {
+          _id: account._id,
+          name: accountData.name,
+          email: accountData.email,
+          role: accountData.role,
+        };
+      });
+
+      res.status(200).json({
+        success: true,
+        account: convertedAccount,
+        message: "Account converted successfully",
+      });
+    } catch (error) {
+      return next(
+        error.statusCode ? error : new ErrorHandler(error.message, 500)
+      );
+    } finally {
+      await session.endSession();
     }
   })
 );

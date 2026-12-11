@@ -11,12 +11,93 @@ const Event = require("../model/event");
 const { sendAccountNotification } = require("../utils/pushNotify");
 const { getOrderPricing } = require("../utils/orderPricing");
 
+async function cancelPendingOrder(order, ownershipFilter) {
+  if (order.status !== "Pending") {
+    throw new ErrorHandler(
+      "This order can only be cancelled while its status is Pending",
+      400
+    );
+  }
+
+  const cancelledOrder = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      ...ownershipFilter,
+      status: "Pending",
+    },
+    { $set: { status: "Cancelled" } },
+    { new: true }
+  );
+
+  if (!cancelledOrder) {
+    throw new ErrorHandler("Order status changed. Refresh and try again.", 409);
+  }
+
+  const quantitiesByProduct = new Map();
+  for (const item of cancelledOrder.cart) {
+    const productId = item._id.toString();
+    const isEvent = item.isEvent || Boolean(item.start_Date);
+    const key = `${isEvent ? "event" : "product"}:${productId}`;
+    const existing = quantitiesByProduct.get(key);
+    quantitiesByProduct.set(key, {
+      productId,
+      isEvent,
+      quantity: (existing?.quantity || 0) + Number(item.qty),
+    });
+  }
+
+  const restoredProducts = [];
+  try {
+    for (const { productId, isEvent, quantity } of quantitiesByProduct.values()) {
+      const InventoryModel = isEvent ? Event : Product;
+      const product = await InventoryModel.findByIdAndUpdate(
+        productId,
+        {
+          $inc: {
+            stock: quantity,
+            sold_out: -quantity,
+          },
+        },
+        { new: true }
+      );
+      if (!product) {
+        throw new Error(`Product ${productId} was not found while restoring stock`);
+      }
+      restoredProducts.push({ productId, quantity, isEvent });
+    }
+  } catch (error) {
+    for (const { productId, quantity, isEvent } of restoredProducts) {
+      const InventoryModel = isEvent ? Event : Product;
+      await InventoryModel.findByIdAndUpdate(productId, {
+        $inc: { stock: -quantity, sold_out: quantity },
+      });
+    }
+    await Order.findOneAndUpdate(
+      { _id: cancelledOrder._id, status: "Cancelled" },
+      { $set: { status: order.status } }
+    );
+    throw error;
+  }
+
+  return cancelledOrder;
+}
+
 // create new order
 router.post(
   "/create-order",
+  isAuthenticated,
   catchAsyncErrors(async (req, res, next) => {
     try {
-      const { cart, shippingAddress, user, paymentInfo } = req.body;
+      const { cart, shippingAddress, paymentInfo } = req.body;
+
+      if (!req.user?.addresses?.length) {
+        return res.status(400).json({
+          success: false,
+          code: "NO_SAVED_ADDRESS",
+          message: "Save a delivery address before placing an order.",
+        });
+      }
+
       const pricing = await getOrderPricing(cart);
 
       //   group cart items by shopId
@@ -62,7 +143,7 @@ router.post(
           const order = await Order.create({
             cart: items,
             shippingAddress,
-            user,
+            user: req.user,
             totalPrice: pricing.shopTotals[shopId],
             currency: "PHP",
             paymentInfo,
@@ -74,7 +155,7 @@ router.post(
           if (shop) {
             await sendAccountNotification(shop, {
               title: "New order received",
-              body: `You have a new order from ${user?.name || "a customer"}`,
+              body: `You have a new order from ${req.user.name || "a customer"}`,
               url: `/order/${order._id}`,
               orderId: order._id,
             });
@@ -191,10 +272,12 @@ router.put(
       const currentStatusIndex = allowedStatuses.indexOf(existingOrder.status);
       const requestedStatusIndex = allowedStatuses.indexOf(req.body.status);
       if (
-        currentStatusIndex !== -1 &&
-        requestedStatusIndex < currentStatusIndex
+        currentStatusIndex === -1 ||
+        requestedStatusIndex !== currentStatusIndex + 1
       ) {
-        return next(new ErrorHandler("Order status cannot move backwards", 400));
+        return next(
+          new ErrorHandler("Only the next order status can be selected", 400)
+        );
       }
 
       const statusUpdate = { status: req.body.status };
@@ -256,7 +339,9 @@ router.put(
         }
       }
     } catch (error) {
-      return next(new ErrorHandler(error.message, 500));
+      return next(
+        error.statusCode ? error : new ErrorHandler(error.message, 500)
+      );
     }
   })
 );
@@ -274,76 +359,9 @@ router.put(
         return next(new ErrorHandler("Order not found", 404));
       }
 
-      if (order.status !== "Pending") {
-        return next(
-          new ErrorHandler(
-            "This order can only be cancelled while its status is Pending",
-            400
-          )
-        );
-      }
-
-      const cancelledOrder = await Order.findOneAndUpdate(
-        {
-          _id: order._id,
-          "user._id": { $in: [authenticatedUserId, req.user._id] },
-          status: "Pending",
-        },
-        { $set: { status: "Cancelled" } },
-        { new: true }
-      );
-
-      if (!cancelledOrder) {
-        return next(
-          new ErrorHandler("Order status changed. Refresh and try again.", 409)
-        );
-      }
-
-      const quantitiesByProduct = new Map();
-      for (const item of cancelledOrder.cart) {
-        const productId = item._id.toString();
-        const isEvent = item.isEvent || Boolean(item.start_Date);
-        const key = `${isEvent ? "event" : "product"}:${productId}`;
-        const existing = quantitiesByProduct.get(key);
-        quantitiesByProduct.set(key, {
-          productId,
-          isEvent,
-          quantity: (existing?.quantity || 0) + Number(item.qty),
-        });
-      }
-
-      const restoredProducts = [];
-      try {
-        for (const { productId, isEvent, quantity } of quantitiesByProduct.values()) {
-          const InventoryModel = isEvent ? Event : Product;
-          const product = await InventoryModel.findByIdAndUpdate(
-            productId,
-            {
-              $inc: {
-                stock: quantity,
-                sold_out: -quantity,
-              },
-            },
-            { new: true }
-          );
-          if (!product) {
-            throw new Error(`Product ${productId} was not found while restoring stock`);
-          }
-          restoredProducts.push({ productId, quantity, isEvent });
-        }
-      } catch (error) {
-        for (const { productId, quantity, isEvent } of restoredProducts) {
-          const InventoryModel = isEvent ? Event : Product;
-          await InventoryModel.findByIdAndUpdate(productId, {
-            $inc: { stock: -quantity, sold_out: quantity },
-          });
-        }
-        await Order.findOneAndUpdate(
-          { _id: cancelledOrder._id, status: "Cancelled" },
-          { $set: { status: order.status } }
-        );
-        throw error;
-      }
+      const cancelledOrder = await cancelPendingOrder(order, {
+        "user._id": { $in: [authenticatedUserId, req.user._id] },
+      });
 
       try {
         const shops = await Shop.find({
@@ -374,7 +392,59 @@ router.put(
           "Order cancelled and stock restored. Any payment refund will be handled separately.",
       });
     } catch (error) {
-      return next(new ErrorHandler(error.message, 500));
+      return next(
+        error.statusCode ? error : new ErrorHandler(error.message, 500)
+      );
+    }
+  })
+);
+
+// Sellers can cancel orders only while they are pending.
+router.put(
+  "/seller-cancel-order/:id",
+  isSeller,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const sellerIdValues = [String(req.seller._id), req.seller._id];
+      const order = await Order.findOne({
+        _id: req.params.id,
+        "cart.shopId": { $in: sellerIdValues },
+      });
+
+      if (!order) {
+        return next(new ErrorHandler("Order not found for this shop", 404));
+      }
+
+      const cancelledOrder = await cancelPendingOrder(order, {
+        "cart.shopId": { $in: sellerIdValues },
+      });
+
+      try {
+        const customer = await User.findById(cancelledOrder.user._id).select(
+          "+pushTokens"
+        );
+        if (customer) {
+          await sendAccountNotification(customer, {
+            title: "Order cancelled",
+            body: `The seller cancelled your order ${cancelledOrder._id}`,
+            url: `/user/order/${cancelledOrder._id}`,
+            orderId: cancelledOrder._id,
+          });
+        }
+      } catch (notificationError) {
+        console.error("Seller order cancellation notification failed", notificationError);
+      }
+
+      res.status(200).json({
+        success: true,
+        order: cancelledOrder,
+        message:
+          "Order cancelled and stock restored. Any payment refund will be handled separately.",
+      });
+    } catch (error) {
+      return next(
+        error.statusCode ? error : new ErrorHandler(error.message, 500)
+      );
     }
   })
 );
@@ -423,25 +493,47 @@ router.put(
   isSeller,
   catchAsyncErrors(async (req, res, next) => {
     try {
-      const order = await Order.findById(req.params.id);
+      const sellerIdValues = [String(req.seller._id), req.seller._id];
+      const order = await Order.findOne({
+        _id: req.params.id,
+        "cart.shopId": { $in: sellerIdValues },
+      });
 
       if (!order) {
-        return next(new ErrorHandler("Order not found with this id", 400));
+        return next(new ErrorHandler("Order not found for this shop", 404));
       }
 
-      order.status = req.body.status;
+      if (order.status !== "Processing refund" || req.body.status !== "Refund Success") {
+        return next(
+          new ErrorHandler("Only the next refund status can be selected", 400)
+        );
+      }
 
-      await order.save();
+      const updatedOrder = await Order.findOneAndUpdate(
+        {
+          _id: order._id,
+          "cart.shopId": { $in: sellerIdValues },
+          status: "Processing refund",
+        },
+        { $set: { status: "Refund Success" } },
+        { new: true }
+      );
 
-      const userToNotify = await User.findById(order.user._id).select(
+      if (!updatedOrder) {
+        return next(
+          new ErrorHandler("Order status changed. Refresh and try again.", 409)
+        );
+      }
+
+      const userToNotify = await User.findById(updatedOrder.user._id).select(
         "+pushTokens"
       );
       if (userToNotify) {
         await sendAccountNotification(userToNotify, {
           title: "Refund successful",
-          body: `Refund completed for order ${order._id}`,
-          url: `/user/order/${order._id}`,
-          orderId: order._id,
+          body: `Refund completed for order ${updatedOrder._id}`,
+          url: `/user/order/${updatedOrder._id}`,
+          orderId: updatedOrder._id,
         });
       }
 
@@ -450,8 +542,8 @@ router.put(
         message: "Order Refund successfull!",
       });
 
-      if (req.body.status === "Refund Success") {
-        order.cart.forEach(async (o) => {
+      if (updatedOrder.status === "Refund Success") {
+        updatedOrder.cart.forEach(async (o) => {
           await updateOrder(o._id, o.qty);
         });
       }
