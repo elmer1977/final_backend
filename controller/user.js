@@ -393,6 +393,52 @@ This link will expire in 15 minutes. If you did not expect this email, please co
   })
 );
 
+router.put(
+  "/admin/set-account-password",
+  isAuthenticated,
+  isSuperAdmin,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const { entityType, entityId, password } = req.body;
+
+      if (
+        !["user", "seller"].includes(entityType) ||
+        !mongoose.Types.ObjectId.isValid(String(entityId || ""))
+      ) {
+        return next(new ErrorHandler("Invalid account selected", 400));
+      }
+
+      if (typeof password !== "string" || password.length < 6) {
+        return next(
+          new ErrorHandler("Password must be at least 6 characters long", 400)
+        );
+      }
+
+      const AccountModel = entityType === "seller" ? Shop : User;
+      const account = await AccountModel.findById(entityId);
+      if (!account) {
+        return next(new ErrorHandler("Account not found", 404));
+      }
+
+      if (entityType === "user" && account.role === "Admin") {
+        return next(
+          new ErrorHandler("Admin account passwords cannot be changed here", 400)
+        );
+      }
+
+      account.password = password;
+      await account.save();
+
+      res.status(200).json({
+        success: true,
+        message: "Account password changed successfully",
+      });
+    } catch (error) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
 // load user
 router.get(
   "/getuser",
