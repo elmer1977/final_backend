@@ -420,12 +420,6 @@ router.put(
         return next(new ErrorHandler("Account not found", 404));
       }
 
-      if (entityType === "user" && account.role === "Admin") {
-        return next(
-          new ErrorHandler("Admin account passwords cannot be changed here", 400)
-        );
-      }
-
       account.password = password;
       await account.save();
 
