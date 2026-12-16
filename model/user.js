@@ -42,6 +42,10 @@ const userSchema = new mongoose.Schema({
       },
     },
   ],
+  cart: {
+    type: [mongoose.Schema.Types.Mixed],
+    default: [],
+  },
   role: {
     type: String,
     default: "user",

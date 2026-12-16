@@ -482,6 +482,159 @@ router.get(
   })
 );
 
+router.get(
+  "/cart",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const user = await User.findById(req.user._id).select("cart");
+      if (!user) {
+        return next(new ErrorHandler("User doesn't exists", 404));
+      }
+
+      res.status(200).json({ success: true, cart: user.cart || [] });
+    } catch (error) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
+router.post(
+  "/cart/import",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const cart = req.body?.cart;
+      if (!Array.isArray(cart) || cart.length > 100) {
+        return next(new ErrorHandler("Cart data is invalid", 400));
+      }
+
+      if (
+        cart.some(
+          (item) =>
+            !item ||
+            typeof item !== "object" ||
+            typeof item._id !== "string" ||
+            !item._id.trim() ||
+            item._id.length > 100 ||
+            !Number.isFinite(Number(item.qty)) ||
+            Number(item.qty) < 1 ||
+            Number(item.qty) > 1000
+        )
+      ) {
+        return next(new ErrorHandler("Cart contains an invalid item", 400));
+      }
+
+      const user = await User.findOneAndUpdate(
+        {
+          _id: req.user._id,
+          $or: [{ cart: { $exists: false } }, { cart: { $size: 0 } }],
+        },
+        { $set: { cart } },
+        { new: true }
+      ).select("cart");
+      const currentUser = user || (await User.findById(req.user._id).select("cart"));
+      if (!currentUser) {
+        return next(new ErrorHandler("User doesn't exists", 404));
+      }
+
+      res.status(200).json({
+        success: true,
+        cart: currentUser.cart || [],
+      });
+    } catch (error) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
+router.put(
+  "/cart/items",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const item = req.body?.item;
+      if (
+        !item ||
+        typeof item !== "object" ||
+        typeof item._id !== "string" ||
+        !item._id.trim() ||
+        item._id.length > 100 ||
+        !Number.isFinite(Number(item.qty)) ||
+        Number(item.qty) < 1 ||
+        Number(item.qty) > 1000
+      ) {
+        return next(new ErrorHandler("Cart item is invalid", 400));
+      }
+
+      const currentCart = req.user.cart || [];
+      if (
+        currentCart.length >= 100 &&
+        !currentCart.some((cartItem) => cartItem._id === item._id)
+      ) {
+        return next(
+          new ErrorHandler("Cart cannot contain more than 100 items", 400)
+        );
+      }
+
+      const filter = { _id: req.user._id, "cart._id": item._id };
+      let user = await User.findOneAndUpdate(
+        filter,
+        { $set: { "cart.$": item } },
+        { new: true }
+      ).select("cart");
+
+      if (!user) {
+        user = await User.findOneAndUpdate(
+          {
+            _id: req.user._id,
+            cart: { $not: { $elemMatch: { _id: item._id } } },
+          },
+          { $push: { cart: item } },
+          { new: true }
+        ).select("cart");
+      }
+
+      if (!user) {
+        user = await User.findOneAndUpdate(
+          filter,
+          { $set: { "cart.$": item } },
+          { new: true }
+        ).select("cart");
+      }
+
+      if (!user) {
+        return next(new ErrorHandler("Unable to update cart", 409));
+      }
+
+      res.status(200).json({ success: true, cart: user.cart || [] });
+    } catch (error) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
+router.delete(
+  "/cart/items/:itemId",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    try {
+      const user = await User.findByIdAndUpdate(
+        req.user._id,
+        { $pull: { cart: { _id: req.params.itemId } } },
+        { new: true }
+      ).select("cart");
+      if (!user) {
+        return next(new ErrorHandler("User doesn't exists", 404));
+      }
+
+      res.status(200).json({ success: true, cart: user.cart || [] });
+    } catch (error) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  })
+);
+
 router.post(
   "/subscribe",
   isAuthenticated,

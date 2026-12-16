@@ -192,6 +192,18 @@ router.post(
         throw error;
       }
 
+      try {
+        await User.findByIdAndUpdate(req.user._id, {
+          $pull: {
+            cart: {
+              _id: { $in: pricing.cart.map((item) => item._id) },
+            },
+          },
+        });
+      } catch (cartError) {
+        console.error("Unable to remove purchased items from shared cart", cartError);
+      }
+
       res.status(201).json({
         success: true,
         orders,
