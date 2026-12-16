@@ -25,6 +25,9 @@ const orderSchema = new mongoose.Schema({
     type: String,
     default: "Pending",
   },
+  statusUpdatedAt: {
+    type: Date,
+  },
   paymentInfo: {
     id: {
       type: String,

@@ -25,7 +25,12 @@ async function cancelPendingOrder(order, ownershipFilter) {
       ...ownershipFilter,
       status: "Pending",
     },
-    { $set: { status: "Cancelled" } },
+    {
+      $set: {
+        status: "Cancelled",
+        statusUpdatedAt: new Date(),
+      },
+    },
     { new: true }
   );
 
@@ -72,9 +77,17 @@ async function cancelPendingOrder(order, ownershipFilter) {
         $inc: { stock: -quantity, sold_out: quantity },
       });
     }
+    const rollbackUpdate = {
+      $set: { status: order.status },
+    };
+    if (order.statusUpdatedAt) {
+      rollbackUpdate.$set.statusUpdatedAt = order.statusUpdatedAt;
+    } else {
+      rollbackUpdate.$unset = { statusUpdatedAt: 1 };
+    }
     await Order.findOneAndUpdate(
       { _id: cancelledOrder._id, status: "Cancelled" },
-      { $set: { status: order.status } }
+      rollbackUpdate
     );
     throw error;
   }
@@ -148,6 +161,7 @@ router.post(
             currency: "PHP",
             paymentInfo,
             status: "Pending",
+            statusUpdatedAt: new Date(),
           });
           orders.push(order);
 
@@ -286,7 +300,10 @@ router.put(
         );
       }
 
-      const statusUpdate = { status: req.body.status };
+      const statusUpdate = {
+        status: req.body.status,
+        statusUpdatedAt: new Date(),
+      };
       if (req.body.status === "Delivered") {
         statusUpdate.deliveredAt = Date.now();
         statusUpdate["paymentInfo.status"] = "Succeeded";
@@ -467,6 +484,7 @@ router.put(
       }
 
       order.status = req.body.status;
+      order.statusUpdatedAt = new Date();
 
       await order.save({ validateBeforeSave: false });
 
@@ -521,7 +539,12 @@ router.put(
           "cart.shopId": { $in: sellerIdValues },
           status: "Processing refund",
         },
-        { $set: { status: "Refund Success" } },
+        {
+          $set: {
+            status: "Refund Success",
+            statusUpdatedAt: new Date(),
+          },
+        },
         { new: true }
       );
 
