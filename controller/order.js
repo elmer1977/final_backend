@@ -196,7 +196,7 @@ router.post(
         await User.findByIdAndUpdate(req.user._id, {
           $pull: {
             cart: {
-              _id: { $in: pricing.cart.map((item) => item._id) },
+              _id: { $in: pricing.cart.map((item) => String(item._id)) },
             },
           },
         });
