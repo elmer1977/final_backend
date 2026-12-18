@@ -11,6 +11,23 @@ const Event = require("../model/event");
 const { sendAccountNotification } = require("../utils/pushNotify");
 const { getOrderPricing } = require("../utils/orderPricing");
 
+async function recordOrderNotification(order, notification) {
+  if (!order?._id) return;
+  const eventId = `${String(order._id)}:${notification.status}:${Date.now()}`;
+  await Order.findByIdAndUpdate(order._id, {
+    $push: {
+      notificationHistory: {
+        eventId,
+        audience: notification.audience,
+        status: notification.status,
+        title: notification.title,
+        body: notification.body,
+        createdAt: new Date(),
+      },
+    },
+  });
+}
+
 async function cancelPendingOrder(order, ownershipFilter) {
   if (order.status !== "Pending") {
     throw new ErrorHandler(
@@ -167,6 +184,12 @@ router.post(
 
           const shop = await Shop.findById(shopId).select("+pushTokens");
           if (shop) {
+            await recordOrderNotification(order, {
+              audience: "seller",
+              status: "Pending",
+              title: "New order received",
+              body: `You have a new order from ${req.user.name || "a customer"}`,
+            });
             await sendAccountNotification(shop, {
               title: "New order received",
               body: `You have a new order from ${req.user.name || "a customer"}`,
@@ -350,6 +373,12 @@ router.put(
       }
 
       if (userToNotify) {
+        await recordOrderNotification(updatedOrder, {
+          audience: "customer",
+          status: updatedOrder.status,
+          title: "Order status updated",
+          body: `Your order ${updatedOrder._id} is now ${updatedOrder.status}`,
+        });
         await sendAccountNotification(userToNotify, {
           title: "Order status updated",
           body: `Your order ${updatedOrder._id} is now ${updatedOrder.status}`,
@@ -408,12 +437,20 @@ router.put(
               (shop) => shop.pushSubscription || shop.pushTokens?.length
             )
             .map((shop) =>
-              sendAccountNotification(shop, {
-                title: "Order cancelled",
-                body: `A customer cancelled order ${cancelledOrder._id}`,
-                url: `/order/${cancelledOrder._id}`,
-                orderId: cancelledOrder._id,
-              })
+              (async () => {
+                await recordOrderNotification(cancelledOrder, {
+                  audience: "seller",
+                  status: "Cancelled",
+                  title: "Order cancelled",
+                  body: `A customer cancelled order ${cancelledOrder._id}`,
+                });
+                await sendAccountNotification(shop, {
+                  title: "Order cancelled",
+                  body: `A customer cancelled order ${cancelledOrder._id}`,
+                  url: `/order/${cancelledOrder._id}`,
+                  orderId: cancelledOrder._id,
+                });
+              })()
             )
         );
       } catch (notificationError) {
@@ -459,6 +496,12 @@ router.put(
           "+pushTokens"
         );
         if (customer) {
+          await recordOrderNotification(cancelledOrder, {
+            audience: "customer",
+            status: "Cancelled",
+            title: "Order cancelled",
+            body: `The seller cancelled your order ${cancelledOrder._id}`,
+          });
           await sendAccountNotification(customer, {
             title: "Order cancelled",
             body: `The seller cancelled your order ${cancelledOrder._id}`,
@@ -504,6 +547,12 @@ router.put(
         "+pushTokens"
       );
       if (userToNotify) {
+        await recordOrderNotification(order, {
+          audience: "customer",
+          status: order.status,
+          title: "Refund requested",
+          body: `Refund requested for order ${order._id}`,
+        });
         await sendAccountNotification(userToNotify, {
           title: "Refund requested",
           body: `Refund requested for order ${order._id}`,
@@ -570,6 +619,12 @@ router.put(
         "+pushTokens"
       );
       if (userToNotify) {
+        await recordOrderNotification(updatedOrder, {
+          audience: "customer",
+          status: "Refund Success",
+          title: "Refund successful",
+          body: `Refund completed for order ${updatedOrder._id}`,
+        });
         await sendAccountNotification(userToNotify, {
           title: "Refund successful",
           body: `Refund completed for order ${updatedOrder._id}`,

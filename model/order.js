@@ -28,6 +28,23 @@ const orderSchema = new mongoose.Schema({
   statusUpdatedAt: {
     type: Date,
   },
+  notificationHistory: {
+    type: [
+      {
+        eventId: { type: String, required: true },
+        audience: {
+          type: String,
+          enum: ["customer", "seller"],
+          required: true,
+        },
+        status: { type: String, required: true },
+        title: { type: String, required: true },
+        body: { type: String, required: true },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    default: [],
+  },
   paymentInfo: {
     id: {
       type: String,
