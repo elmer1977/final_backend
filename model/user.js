@@ -72,6 +72,11 @@ const userSchema = new mongoose.Schema({
     default: [],
     select: false,
   },
+  readNotificationIds: {
+    type: [String],
+    default: [],
+    select: false,
+  },
 });
 
 //  Hash password

@@ -49,6 +49,9 @@ const getFirebaseMessaging = () => {
 const sendFirebasePushNotification = async (account, payload) => {
   const tokens = [...new Set(account?.pushTokens || [])].filter(Boolean);
   if (!tokens.length) {
+    console.warn("FCM push skipped: no registered device tokens", {
+      notificationTitle: payload.title,
+    });
     return;
   }
 
@@ -77,6 +80,13 @@ const sendFirebasePushNotification = async (account, payload) => {
         },
       });
 
+      console.info("FCM push batch completed", {
+        notificationTitle: payload.title,
+        tokenCount: batch.length,
+        successCount: response.successCount,
+        failureCount: response.failureCount,
+      });
+
       response.responses.forEach((result, tokenIndex) => {
         const code = result.error?.code;
         if (
@@ -85,7 +95,11 @@ const sendFirebasePushNotification = async (account, payload) => {
         ) {
           invalidTokens.push(batch[tokenIndex]);
         } else if (result.error) {
-          console.error("Failed to send FCM notification", result.error);
+          console.error("Failed to send FCM notification", {
+            notificationTitle: payload.title,
+            code,
+            message: result.error.message,
+          });
         }
       });
     }
@@ -97,7 +111,11 @@ const sendFirebasePushNotification = async (account, payload) => {
       );
     }
   } catch (error) {
-    console.error("Failed to send FCM notification", error);
+    console.error("Failed to send FCM notification", {
+      notificationTitle: payload.title,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 

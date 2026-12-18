@@ -646,6 +646,42 @@ router.post(
   })
 );
 
+router.get(
+  "/notification-read-ids",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    const user = await User.findById(req.user._id).select(
+      "+readNotificationIds"
+    );
+    if (!user) {
+      return next(new ErrorHandler("User not found", 404));
+    }
+    res.status(200).json({
+      success: true,
+      readNotificationIds: user.readNotificationIds || [],
+    });
+  })
+);
+
+router.put(
+  "/notification-read-ids",
+  isAuthenticated,
+  catchAsyncErrors(async (req, res, next) => {
+    const ids = Array.isArray(req.body?.readNotificationIds)
+      ? req.body.readNotificationIds
+          .filter((id) => typeof id === "string")
+          .map((id) => id.trim())
+          .filter((id) => id && id.length <= 512)
+          .slice(0, 5000)
+      : [];
+
+    await User.findByIdAndUpdate(req.user._id, {
+      $addToSet: { readNotificationIds: { $each: ids } },
+    });
+    res.status(200).json({ success: true });
+  })
+);
+
 router.post(
   "/mobile-push-token",
   isAuthenticated,
@@ -655,9 +691,16 @@ router.post(
       return next(new ErrorHandler("A valid FCM token is required", 400));
     }
 
-    await User.findByIdAndUpdate(req.user._id, {
-      $addToSet: { pushTokens: token.trim() },
-    });
+    const result = await User.updateOne(
+      { _id: req.user._id },
+      {
+        $addToSet: { pushTokens: token.trim() },
+      }
+    );
+    if (result.matchedCount === 0) {
+      return next(new ErrorHandler("User not found", 404));
+    }
+    console.info("Registered customer FCM token");
     res.status(200).json({ success: true });
   })
 );

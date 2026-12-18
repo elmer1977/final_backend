@@ -368,6 +368,42 @@ router.post(
   })
 );
 
+router.get(
+  "/notification-read-ids",
+  isSeller,
+  catchAsyncErrors(async (req, res, next) => {
+    const seller = await Shop.findById(req.seller._id).select(
+      "+readNotificationIds"
+    );
+    if (!seller) {
+      return next(new ErrorHandler("Shop not found", 404));
+    }
+    res.status(200).json({
+      success: true,
+      readNotificationIds: seller.readNotificationIds || [],
+    });
+  })
+);
+
+router.put(
+  "/notification-read-ids",
+  isSeller,
+  catchAsyncErrors(async (req, res, next) => {
+    const ids = Array.isArray(req.body?.readNotificationIds)
+      ? req.body.readNotificationIds
+          .filter((id) => typeof id === "string")
+          .map((id) => id.trim())
+          .filter((id) => id && id.length <= 512)
+          .slice(0, 5000)
+      : [];
+
+    await Shop.findByIdAndUpdate(req.seller._id, {
+      $addToSet: { readNotificationIds: { $each: ids } },
+    });
+    res.status(200).json({ success: true });
+  })
+);
+
 router.post(
   "/mobile-push-token",
   isSeller,
@@ -377,9 +413,16 @@ router.post(
       return next(new ErrorHandler("A valid FCM token is required", 400));
     }
 
-    await Shop.findByIdAndUpdate(req.seller._id, {
-      $addToSet: { pushTokens: token.trim() },
-    });
+    const result = await Shop.updateOne(
+      { _id: req.seller._id },
+      {
+        $addToSet: { pushTokens: token.trim() },
+      }
+    );
+    if (result.matchedCount === 0) {
+      return next(new ErrorHandler("Shop not found", 404));
+    }
+    console.info("Registered seller FCM token");
     res.status(200).json({ success: true });
   })
 );
